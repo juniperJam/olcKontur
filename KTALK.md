@@ -4,7 +4,7 @@
 
 ## Установка на Linux
 
-Установите Git и Go версии 1.26.3 или новее. Используйте скрипт `install-ktalk.sh` из этой копии проекта.
+Установите Git. Если Go отсутствует, скрипт `install-ktalk.sh` на Linux x86-64 и ARM64 загружает официальный Go 1.26.3 по HTTPS, проверяет SHA-256 и сохраняет его в `${XDG_CACHE_HOME:-$HOME/.cache}/olcrtc-ktalk`. Для этого нужны `curl`, `tar` и `sha256sum`.
 
 ```bash
 git clone https://github.com/juniperJam/olcKontur.git

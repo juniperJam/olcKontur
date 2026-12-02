@@ -44,8 +44,39 @@ if [[ -f "$key_file" && "$(<"$key_file")" != "$key" ]]; then
 fi
 
 build_dir=$(mktemp -d)
-trap 'rm -f -- "$build_dir/olcrtc-ktalk"; rmdir -- "$build_dir"' EXIT
-(cd -- "$root" && CGO_ENABLED=0 go build -trimpath -o "$build_dir/olcrtc-ktalk" ./cmd/olcrtc)
+trap 'rm -rf -- "${build_dir:?}"' EXIT
+go_bin=$(command -v go || true)
+if [[ -z "$go_bin" ]]; then
+    version=1.26.3
+    case "$(uname -s):$(uname -m)" in
+        Linux:x86_64)
+            arch=amd64
+            checksum=2b2cfc7148493da5e73981bffbf3353af381d5f93e789c82c79aff64962eb556
+            ;;
+        Linux:aarch64|Linux:arm64)
+            arch=arm64
+            checksum=9d89a3ea57d141c2b22d70083f2c8459ba3890f2d9e818e7e933b75614936565
+            ;;
+        *)
+            printf 'Install Go %s for this platform and rerun the installer.\n' "$version" >&2
+            exit 2
+            ;;
+    esac
+    cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/olcrtc-ktalk"
+    toolchain="$cache_dir/go$version-linux-$arch"
+    go_bin="$toolchain/bin/go"
+    if [[ ! -x "$go_bin" ]]; then
+        archive="$build_dir/go.tar.gz"
+        printf 'Downloading Go %s for Linux %s...\n' "$version" "$arch" >&2
+        curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            "https://go.dev/dl/go$version.linux-$arch.tar.gz" -o "$archive"
+        printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status
+        tar -xzf "$archive" -C "$build_dir"
+        mkdir -p -- "$cache_dir"
+        mv -T -- "$build_dir/go" "$toolchain" || [[ -x "$go_bin" ]]
+    fi
+fi
+(cd -- "$root" && CGO_ENABLED=0 "$go_bin" build -trimpath -o "$build_dir/olcrtc-ktalk" ./cmd/olcrtc)
 install -m 755 -- "$build_dir/olcrtc-ktalk" "$bin_dir/olcrtc-ktalk"
 if [[ ! -e "$key_file" ]]; then
     printf '%s\n' "$key" > "$key_file"
