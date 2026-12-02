@@ -1,0 +1,86 @@
+name: Ghostlane KTALK Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/android-ktalk.yml
+      - android/*.patch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ktalk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANDROID_NDK_VERSION: '28.2.13676358'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ghostlane-project/ghostlane
+          ref: 0bfaf0c63eed167688b252c5b8d59489d0f60369
+          path: ghostlane
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK and native build tools
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' "ndk;$ANDROID_NDK_VERSION"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev
+
+      - name: Apply KTALK patches to the pinned sources
+        run: |
+          core="$RUNNER_TEMP/ktalk-core"
+          bash ghostlane/scripts/rust-core-checkout.sh "$core"
+          git -C "$core" apply --check "$GITHUB_WORKSPACE/android/xray-rust-ktalk.patch"
+          git -C "$core" apply "$GITHUB_WORKSPACE/android/xray-rust-ktalk.patch"
+          git -C ghostlane apply --check "$GITHUB_WORKSPACE/android/ghostlane-ktalk.patch"
+          git -C ghostlane apply "$GITHUB_WORKSPACE/android/ghostlane-ktalk.patch"
+          echo "GHOSTLANE_CORE_SRC=$core" >> "$GITHUB_ENV"
+
+      - name: Build patched native libraries and Kotlin bindings
+        working-directory: ghostlane
+        env:
+          GHOSTLANE_CORE_FAST: '1'
+        run: bash scripts/build-ghostlane-core-android.sh "$RUNNER_TEMP/ktalk-android-core"
+
+      - name: Test carrier selection and build the Android APK
+        working-directory: ghostlane
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+          core="$RUNNER_TEMP/ktalk-android-core"
+          ./gradlew :sharedUI:jvmTest --tests org.olcbox.app.vpn.olc.RustCarriersTest -PghostlaneCoreDir="$core"
+          ./gradlew :androidApp:assemblePlayDebug -PghostlaneCoreDir="$core" -Polcbox.labSuffix=.ktalk
+          apk=androidApp/build/outputs/apk/play/debug/androidApp-play-debug.apk
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/ktalk-apk-contents.txt"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            grep -Fx "lib/$abi/libghostlane_core.so" "$RUNNER_TEMP/ktalk-apk-contents.txt"
+          done
+          cp "$apk" "$RUNNER_TEMP/Ghostlane-KTALK.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Ghostlane-KTALK-Android
+          path: ${{ runner.temp }}/Ghostlane-KTALK.apk
+          if-no-files-found: error

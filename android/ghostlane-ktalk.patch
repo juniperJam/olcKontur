@@ -1,0 +1,94 @@
+diff --git a/androidApp/src/main/AndroidManifest.xml b/androidApp/src/main/AndroidManifest.xml
+index de5da9f85c072e4760c2bddef8da7dfa7d277b07..a04fd8c734be056351bb74a0a10c94d083ddfa22 100644
+--- a/androidApp/src/main/AndroidManifest.xml
++++ b/androidApp/src/main/AndroidManifest.xml
+@@ -35,7 +35,7 @@
+     <application
+         android:name=".App"
+         android:icon="@mipmap/ic_launcher"
+-        android:label="Ghostlane"
++        android:label="Ghostlane KTALK"
+         android:networkSecurityConfig="@xml/network_security_config"
+         android:banner="@drawable/tv_banner"
+         android:supportsRtl="true"
+diff --git a/sharedUI/src/commonMain/kotlin/org/olcbox/app/data/model/LocationConfig.kt b/sharedUI/src/commonMain/kotlin/org/olcbox/app/data/model/LocationConfig.kt
+index f5440eb0d58a48e4221f8b3906db9bf2130588f9..ba46dd1d9134c59fcef5e0ee280af0e4d4409b96 100644
+--- a/sharedUI/src/commonMain/kotlin/org/olcbox/app/data/model/LocationConfig.kt
++++ b/sharedUI/src/commonMain/kotlin/org/olcbox/app/data/model/LocationConfig.kt
+@@ -131,6 +131,7 @@ data class LocationConfig(
+         const val PROVIDER_TELEMOST = "telemost"
+         const val PROVIDER_WB_STREAM = "wbstream"
+         const val PROVIDER_JITSI = "jitsi"
++        const val PROVIDER_KTALK = "ktalk"
+         /**
+          * The third carrier (Sber SaluteJazz, LiveKit-as-JSON over pion),
+          * merged into the engine 2026-09-22. This value is forwarded verbatim
+@@ -186,6 +187,7 @@ data class LocationConfig(
+          */
+         val supportedBypassProviders = listOf(
+             PROVIDER_JITSI,
++            PROVIDER_KTALK,
+             PROVIDER_SALUTEJAZZ,
+             PROVIDER_VKCALLS,
+             PROVIDER_MTSLINK,
+@@ -201,7 +203,7 @@ data class LocationConfig(
+         fun supportedTransportsForProvider(provider: String): List<String> {
+             return when (normalizeProvider(provider)) {
+                 PROVIDER_TELEMOST -> listOf(TRANSPORT_VP8CHANNEL, TRANSPORT_SEICHANNEL)
+-                PROVIDER_JITSI -> listOf(TRANSPORT_DATACHANNEL)
++                PROVIDER_JITSI, PROVIDER_KTALK -> listOf(TRANSPORT_DATACHANNEL)
+                 // SaluteJazz guests get data channels only, no media track.
+                 PROVIDER_SALUTEJAZZ -> listOf(TRANSPORT_DATACHANNEL)
+                 // The engine gates VK Calls on vp8channel alone: its SFU
+@@ -263,6 +265,7 @@ data class LocationConfig(
+                 PROVIDER_TELEMOST -> "Telemost"
+                 PROVIDER_WB_STREAM -> "WB Stream"
+                 PROVIDER_JITSI -> "Jitsi"
++                PROVIDER_KTALK -> "Kontur Talk"
+                 PROVIDER_SALUTEJAZZ -> "SaluteJazz"
+                 PROVIDER_VKCALLS -> "VK Calls"
+                 PROVIDER_MTSLINK -> "MTS Link"
+diff --git a/sharedUI/src/commonMain/kotlin/org/olcbox/app/vpn/olc/RustCarriers.kt b/sharedUI/src/commonMain/kotlin/org/olcbox/app/vpn/olc/RustCarriers.kt
+index cee5678fd895766fe04432931fc7ad04e1be594e..f1e1f303039627a30e6d19d4f10affdfbf80be4f 100644
+--- a/sharedUI/src/commonMain/kotlin/org/olcbox/app/vpn/olc/RustCarriers.kt
++++ b/sharedUI/src/commonMain/kotlin/org/olcbox/app/vpn/olc/RustCarriers.kt
+@@ -21,7 +21,8 @@ object RustCarriers {
+         LocationConfig.PROVIDER_VKCALLS,
+         LocationConfig.PROVIDER_MTSLINK,
+         LocationConfig.PROVIDER_DION,
+-        LocationConfig.PROVIDER_JITSI
++        LocationConfig.PROVIDER_JITSI,
++        LocationConfig.PROVIDER_KTALK
+     )
+ 
+     /** Carriers (canonical names) the Rust core does not carry. */
+@@ -46,6 +47,11 @@ object RustCarriers {
+             val name = LocationConfig.providerDisplayName(carrier)
+             return "$name rooms are no longer carried. Use a room on SaluteJazz, VK Calls or MTS Link."
+         }
++        if (carrier == LocationConfig.PROVIDER_KTALK &&
++            LocationConfig.transportOrNull(transport) != LocationConfig.TRANSPORT_DATACHANNEL
++        ) {
++            return "Kontur Talk rooms require DataChannel."
++        }
+         if (LocationConfig.transportOrNull(transport) in retiredTransports) {
+             return "The SEI lane is no longer carried. Use a room on another lane."
+         }
+diff --git a/sharedUI/src/jvmTest/kotlin/org/olcbox/app/vpn/olc/RustCarriersTest.kt b/sharedUI/src/jvmTest/kotlin/org/olcbox/app/vpn/olc/RustCarriersTest.kt
+index e9a4e810c34a8eb5da70688470d388032cbbfbef..ee1ec865d95d20af5e875f56a7a58ce9481ed993 100644
+--- a/sharedUI/src/jvmTest/kotlin/org/olcbox/app/vpn/olc/RustCarriersTest.kt
++++ b/sharedUI/src/jvmTest/kotlin/org/olcbox/app/vpn/olc/RustCarriersTest.kt
+@@ -58,6 +58,13 @@ class RustCarriersTest {
+         assertNull(OlcSession.refusal(room))
+     }
+ 
++    @Test
++    fun konturTalkUsesDataChannel() {
++        assertNull(RustCarriers.refusal("ktalk", "datachannel"))
++        assertNotNull(RustCarriers.refusal("ktalk", "vp8channel"))
++        assertEquals(listOf("datachannel"), LocationConfig.supportedTransportsForProvider("ktalk"))
++    }
++
+     /** A link may ask vp8channel of a Jitsi room; the app runs the room over datachannel and says so. */
+     @Test
+     fun aJitsiRoomThatAskedForVp8channelIsRunOverDatachannelNotRefused() {

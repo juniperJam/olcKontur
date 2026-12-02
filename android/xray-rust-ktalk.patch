@@ -1,0 +1,592 @@
+diff --git a/olc/olc-client/src/config.rs b/olc/olc-client/src/config.rs
+index 7bba42710cd4a09a78c7f457980ebdfb452c1826..0d2427ba0e7f95d9477c777c123153f456a8690c 100644
+--- a/olc/olc-client/src/config.rs
++++ b/olc/olc-client/src/config.rs
+@@ -56,6 +56,8 @@ pub const PROVIDER_VKCALLS: &str = "vkcalls";
+ pub const PROVIDER_DION: &str = "dion";
+ /// Jitsi's auth provider: `url` is the room link (`https://host/room`).
+ pub const PROVIDER_JITSI: &str = "jitsi";
++/// Kontur Talk, using Jitsi with separate guest admission.
++pub const PROVIDER_KTALK: &str = "ktalk";
+ 
+ /// The ICE mode the client side asks of a carrier whose room link names
+ /// none (`linkRole`'s `DefaultICE`, `internal/client/link.go:846-852`,
+@@ -433,7 +435,7 @@ impl Config {
+             PROVIDER_DION if self.engine.is_empty() || self.engine == ENGINE_DION => {
+                 Ok(ENGINE_DION)
+             }
+-            PROVIDER_JITSI if self.engine.is_empty() || self.engine == ENGINE_JITSI => {
++            PROVIDER_JITSI | PROVIDER_KTALK if self.engine.is_empty() || self.engine == ENGINE_JITSI => {
+                 Ok(ENGINE_JITSI)
+             }
+             other => Err(ConfigError::Provider(other.to_owned())),
+diff --git a/olc/olc-client/src/link.rs b/olc/olc-client/src/link.rs
+index 7ba43f1f7cd858f40fa02744f2064d26b07fc34f..a8f7e9a2bc8cf97ba414b17179de481b204f77dd 100644
+--- a/olc/olc-client/src/link.rs
++++ b/olc/olc-client/src/link.rs
+@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
+ use crate::carrier::{BuiltIn, CarrierError, CarrierJoin, JoinError, VideoCarriers};
+ use crate::config::{
+     Config, ConfigError, ENGINE_DION, ENGINE_INTEROP_P2P, ENGINE_INTEROP_PIPE, ENGINE_JITSI,
+-    ENGINE_MTSLINK, ENGINE_SALUTEJAZZ, ENGINE_VKCALLS, PROVIDER_JITSI, PROVIDER_SALUTEJAZZ,
++    ENGINE_MTSLINK, ENGINE_SALUTEJAZZ, ENGINE_VKCALLS, PROVIDER_JITSI, PROVIDER_KTALK, PROVIDER_SALUTEJAZZ,
+     TRANSPORT_VP8CHANNEL,
+ };
+ use crate::lane::Lane;
+@@ -87,7 +87,11 @@ pub enum Link {
+ /// URL and the room in `engine_extra` (plan D13; `config_base` and `ws_url`
+ /// there are the tests' fakes').
+ fn jitsi_config(cfg: &Config) -> Result<olc_jitsi::link::LinkConfig, LinkError> {
+-    let (host, room) = if cfg.provider == PROVIDER_JITSI {
++    let ktalk = cfg.provider == PROVIDER_KTALK;
++    if ktalk && !cfg.url.trim().starts_with("https://") {
++        return Err(LinkError::Jitsi(olc_jitsi::join::JoinError("ktalk: HTTPS room URL required".into())));
++    }
++    let (host, room) = if ktalk || cfg.provider == PROVIDER_JITSI {
+         olc_jitsi::room::parse_room_url(&cfg.url)
+             .map_err(|e| LinkError::Jitsi(olc_jitsi::join::JoinError(e.to_string())))?
+     } else {
+@@ -116,8 +120,11 @@ fn jitsi_config(cfg: &Config) -> Result<olc_jitsi::link::LinkConfig, LinkError>
+     }
+     // Go's join budget for a first join is the caller's; a minute here.
+     let mut join = olc_jitsi::join::JoinConfig::new(&host, &room, &nick, Duration::from_secs(60));
+-    join.config_base = cfg.engine_extra.get("config_base").cloned();
+-    join.ws_url = cfg.engine_extra.get("ws_url").cloned();
++    join.ktalk = ktalk;
++    if !ktalk {
++        join.config_base = cfg.engine_extra.get("config_base").cloned();
++        join.ws_url = cfg.engine_extra.get("ws_url").cloned();
++    }
+     Ok(olc_jitsi::link::LinkConfig {
+         join,
+         host_ip: cfg.host_ip()?,
+diff --git a/olc/olc-ffi/src/config.rs b/olc/olc-ffi/src/config.rs
+index 623ea3ac9bc777321e06d4d813a83d7b44a9f076..8d3ebfc6755464c5a5bb7b807d13378eafdbece1 100644
+--- a/olc/olc-ffi/src/config.rs
++++ b/olc/olc-ffi/src/config.rs
+@@ -36,6 +36,7 @@ pub const PROVIDERS: &[&str] = &[
+     olc_client::config::PROVIDER_VKCALLS,
+     olc_client::config::PROVIDER_DION,
+     olc_client::config::PROVIDER_JITSI,
++    olc_client::config::PROVIDER_KTALK,
+ ];
+ /// The engine `none` reaches: the interop hub's pipe (`interop-pipe`),
+ /// whose rooms are `tcp://host:port/name`.
+@@ -554,6 +555,21 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn ktalk_uses_jitsi_over_datachannel() {
++        let mut c = RuntimeConfig::default();
++        c.key_hex = "00".repeat(32);
++        c.provider = "ktalk".into();
++        c.transport = "datachannel".into();
++        c.room = "https://tenant.ktalk.ru/test".into();
++        assert_eq!(c.validate(), Ok(()));
++        let client = c.client_config("test".into(), false);
++        assert_eq!(client.engine_name().unwrap(), "jitsi");
++        assert_eq!(client.provider, "ktalk");
++        c.transport = "vp8channel".into();
++        assert!(c.validate().is_err());
++    }
++
+     /// SaluteJazz, MTS Link and VK Calls start through the runtime, each on
+     /// the transport its engine carries (the client's rule: MTS Link and VK
+     /// Calls run vp8channel alone, SaluteJazz datachannel), refused at the
+diff --git a/olc/olc-jitsi/src/join.rs b/olc/olc-jitsi/src/join.rs
+index 3001e92d5ce6342c2442f0aebadf64e66f004110..d51a8569b4b1d1f8c6d92cf3ad96d7917b47651c 100644
+--- a/olc/olc-jitsi/src/join.rs
++++ b/olc/olc-jitsi/src/join.rs
+@@ -26,6 +26,7 @@ use crate::configjs::{
+     FALLBACK_CONFIG, FALLBACK_XMPP_DOMAIN, GRACE, MAX_BODY, PAUSE,
+ };
+ use crate::ice::{convert_ice, IceServer, Service};
++use crate::ktalk;
+ use crate::xmpp::bosh;
+ use crate::xmpp::conn::{
+     BoxFut, Conn, ConnConfig, ConnError, FocusInfo, Incoming, Rx, Tx, CLOSE_WAIT,
+@@ -82,6 +83,8 @@ pub struct JoinConfig {
+     /// The WebSocket's URL without the room, instead of the config's or
+     /// `wss://<host>/xmpp-websocket`; for the tests' fakes.
+     pub ws_url: Option<String>,
++    /// Use Kontur Talk guest admission before opening XMPP.
++    pub ktalk: bool,
+     /// The discovery's clock.
+     pub limits: Limits,
+     /// Offer permessage-deflate (as Go does).
+@@ -99,6 +102,7 @@ impl JoinConfig {
+             budget,
+             config_base: None,
+             ws_url: None,
++            ktalk: false,
+             limits: Limits::default(),
+             deflate: true,
+         }
+@@ -129,6 +133,7 @@ pub struct Joined {
+     pub discovery: Discovery,
+     /// The join fell back to docker-jitsi-meet's defaults.
+     pub fell_back: bool,
++    pub(crate) guest: Option<GuestLease>,
+ }
+ 
+ impl std::fmt::Debug for Joined {
+@@ -140,6 +145,22 @@ impl std::fmt::Debug for Joined {
+     }
+ }
+ 
++pub(crate) struct GuestLease(Option<tokio::task::JoinHandle<()>>);
++
++impl GuestLease {
++    pub(crate) fn into_task(mut self) -> Option<tokio::task::JoinHandle<()>> {
++        self.0.take()
++    }
++}
++
++impl Drop for GuestLease {
++    fn drop(&mut self) {
++        if let Some(task) = &self.0 {
++            task.abort();
++        }
++    }
++}
++
+ /// A join that did not happen. The text is the engine's; it holds no room
+ /// name, and no stanza beyond what the server's own refusal quotes.
+ #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+@@ -323,7 +344,7 @@ async fn join_once(cfg: &JoinConfig, fallback: bool) -> (Result<Joined, JoinErro
+         }
+         None => jc.websocket_url(&cfg.host, &cfg.room),
+     };
+-    let result = join_steps(cfg, &jc, &ws_url)
++    let result = join_steps(cfg, &jc, &ws_url, None)
+         .await
+         .map(|(conn, incoming, focus, services)| Joined {
+             conn,
+@@ -332,10 +353,50 @@ async fn join_once(cfg: &JoinConfig, fallback: bool) -> (Result<Joined, JoinErro
+             focus,
+             discovery: disc.clone(),
+             fell_back: fallback,
++            guest: None,
+         });
+     (result, disc)
+ }
+ 
++async fn join_ktalk(cfg: &JoinConfig) -> Result<Joined, JoinError> {
++    let deadline = Instant::now() + cfg.budget;
++    let guest = tokio::time::timeout_at(
++        deadline,
++        ktalk::admit(&cfg.host, &cfg.room, &cfg.nick, cfg.budget),
++    )
++    .await
++    .map_err(|_| JoinError("ktalk guest admission timed out".into()))??;
++    let url = format!(
++        "wss://{}/jitsi/xmpp-websocket?room={}&sessionToken={}",
++        cfg.host, guest.conference, guest.token
++    );
++    let mut admitted = cfg.clone();
++    admitted.room = guest.conference;
++    admitted.budget = left(deadline);
++    let jc = JitsiConfig {
++        xmpp_domain: "meet.jitsi".into(),
++        muc_domain: "muc.meet.jitsi".into(),
++        websocket: String::new(),
++        bosh: String::new(),
++    };
++    let lease = GuestLease(Some(tokio::spawn(guest.socket.drain())));
++    let (conn, incoming, focus, services) = join_steps(&admitted, &jc, &url, Some(&guest.cookie))
++        .await
++        .map_err(|err| {
++            let stage = err.0.split_once(':').map_or("join", |(stage, _)| stage);
++            JoinError(format!("ktalk: {stage} failed"))
++        })?;
++    Ok(Joined {
++        conn,
++        incoming,
++        ice: convert_ice(&services),
++        focus,
++        discovery: Discovery::default(),
++        fell_back: false,
++        guest: Some(lease),
++    })
++}
++
+ /// The connection of a join, what its read loop hands on, the focus's answer
+ /// and the services.
+ type Entered = (Conn, mpsc::Receiver<Incoming>, FocusInfo, Vec<Service>);
+@@ -349,9 +410,10 @@ async fn join_steps(
+     cfg: &JoinConfig,
+     jc: &JitsiConfig,
+     ws_url: &str,
++    cookie: Option<&str>,
+ ) -> Result<Entered, JoinError> {
+     let deadline = Instant::now() + cfg.budget;
+-    let (conn, incoming) = dial_and_login(cfg, jc, ws_url, deadline).await?;
++    let (conn, incoming) = dial_and_login(cfg, jc, ws_url, cookie, deadline).await?;
+     match enter_room(&conn, &cfg.nick, deadline).await {
+         Ok((focus, services)) => Ok((conn, incoming, focus, services)),
+         Err(e) => {
+@@ -372,6 +434,7 @@ async fn dial_and_login(
+     cfg: &JoinConfig,
+     jc: &JitsiConfig,
+     ws_url: &str,
++    cookie: Option<&str>,
+     deadline: Instant,
+ ) -> Result<(Conn, mpsc::Receiver<Incoming>), JoinError> {
+     let cc = ConnConfig {
+@@ -380,7 +443,7 @@ async fn dial_and_login(
+         xmpp_domain: jc.xmpp_domain.clone(),
+         muc_domain: jc.muc_domain.clone(),
+     };
+-    let login = match dial_ws(ws_url, &cfg.host, cfg.deflate, left(deadline)).await {
++    let login = match dial_ws(ws_url, &cfg.host, cfg.deflate, cookie, left(deadline)).await {
+         Ok((tx, rx)) => Conn::login(std::sync::Arc::new(tx), rx, cc, left(deadline)).await,
+         Err(e) if jc.bosh.is_empty() => {
+             return Err(JoinError(format!(
+@@ -457,6 +520,7 @@ async fn dial_ws(
+     url: &str,
+     host: &str,
+     deflate: bool,
++    cookie: Option<&str>,
+     budget: Duration,
+ ) -> Result<(WsTx, WsRx), String> {
+     let wait = budget.min(WS_HANDSHAKE_TIMEOUT);
+@@ -471,6 +535,9 @@ async fn dial_ws(
+         ("Sec-Fetch-Site", "same-origin"),
+         ("Sec-WebSocket-Protocol", "xmpp"),
+     ];
++    if let Some(cookie) = cookie.filter(|v| !v.is_empty()) {
++        headers.push(("Cookie", cookie));
++    }
+     if deflate {
+         headers.push(("Sec-WebSocket-Extensions", "permessage-deflate"));
+     }
+@@ -501,6 +568,9 @@ async fn dial_ws(
+ /// The engine's text: `jitsi join muc: <cause>` and, when discovery failed,
+ /// ` (config.js unavailable: <why>)`.
+ pub async fn join_muc(cfg: &JoinConfig) -> Result<Joined, JoinError> {
++    if cfg.ktalk {
++        return join_ktalk(cfg).await;
++    }
+     let (first, disc) = join_once(cfg, false).await;
+     let failed = !disc.failure.is_empty();
+     let retry = should_retry_with_fallback(first.as_ref().err().map(|e| e.0.as_str()), failed);
+diff --git a/olc/olc-jitsi/src/ktalk.rs b/olc/olc-jitsi/src/ktalk.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b47c04f307112b330d0f323dc9c742e9d827f55
+--- /dev/null
++++ b/olc/olc-jitsi/src/ktalk.rs
+@@ -0,0 +1,279 @@
++// Copyright 2026 The Ghostlane Project contributors.
++// SPDX-License-Identifier: Apache-2.0
++
++//! Guest admission for Kontur Talk rooms.
++
++use std::time::Duration;
++
++use olc_net::http::HttpRequest;
++use olc_net::stream::{self, BoxStream};
++use olc_net::{cookies, fetch, form, ws};
++use rand::distributions::{Alphanumeric, DistString};
++use serde_json::{json, Value};
++
++use crate::configjs::BROWSER_USER_AGENT;
++use crate::join::{JoinError, WS_READ_LIMIT};
++
++pub(crate) struct Guest {
++    pub(crate) conference: String,
++    pub(crate) token: String,
++    pub(crate) cookie: String,
++    pub(crate) socket: GuestSocket,
++}
++
++pub(crate) struct GuestSocket {
++    reader: ws::Reader<BoxStream>,
++    writer: ws::Writer<BoxStream>,
++}
++
++impl GuestSocket {
++    pub(crate) async fn drain(mut self) {
++        while self.reader.next().await.is_ok() {}
++    }
++
++    async fn request(
++        &mut self,
++        action: &'static str,
++        session: Option<&str>,
++        data: Value,
++    ) -> Result<Value, JoinError> {
++        let id = random_id();
++        let mut request = json!({"a": action, "reqId": id, "data": data});
++        if let Some(session) = session {
++            request["session"] = json!(session);
++        }
++        self.writer
++            .send_text(&request.to_string())
++            .await
++            .map_err(|_| error(action, "request failed"))?;
++        loop {
++            let frame = self
++                .reader
++                .next()
++                .await
++                .map_err(|_| error(action, "response failed"))?;
++            let reply: Value = match frame {
++                ws::Message::Text(text) => serde_json::from_str(&text),
++                ws::Message::Binary(bytes) => serde_json::from_slice(&bytes),
++            }
++            .map_err(|_| error(action, "invalid response"))?;
++            if reply["reqId"].as_str() != Some(&id) {
++                continue;
++            }
++            if reply["errorCode"].as_i64().unwrap_or_default() != 0 {
++                return Err(error(action, "request rejected"));
++            }
++            return Ok(reply["data"].clone());
++        }
++    }
++}
++
++fn error(stage: &str, detail: &str) -> JoinError {
++    JoinError(format!("ktalk guest admission: {stage}: {detail}"))
++}
++
++fn random_id() -> String {
++    Alphanumeric.sample_string(&mut rand::thread_rng(), 15)
++}
++
++fn room_key(key: &str) -> bool {
++    !key.is_empty()
++        && key.len() <= 128
++        && key
++            .bytes()
++            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
++}
++
++pub(crate) fn valid_room(host: &str, room: &str) -> bool {
++    host.strip_suffix(".ktalk.ru").is_some_and(|tenant| {
++        !tenant.is_empty()
++            && tenant
++                .bytes()
++                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
++    }) && room_key(room)
++}
++
++async fn guest_json(
++    host: &str,
++    stage: &str,
++    path: &str,
++    token: Option<&str>,
++    body: Option<Value>,
++    cookie_pairs: &mut Vec<String>,
++    timeout: Duration,
++) -> Result<Value, JoinError> {
++    let target = stream::parse_url(&format!("https://{host}{path}"))
++        .map_err(|_| error(stage, "invalid URL"))?;
++    let cookie = cookies::header(cookie_pairs);
++    let authorization = token.map(|token| format!("Session {token}"));
++    let mut headers = vec![
++        ("Accept", "application/json"),
++        ("User-Agent", BROWSER_USER_AGENT),
++    ];
++    if !cookie.is_empty() {
++        headers.push(("Cookie", &cookie));
++    }
++    if let Some(authorization) = &authorization {
++        headers.push(("Authorization", authorization));
++    }
++    if body.is_some() {
++        headers.push(("Content-Type", "application/json"));
++    }
++    let payload = body.as_ref().map(Value::to_string).unwrap_or_default();
++    let request = HttpRequest {
++        method: if body.is_some() { "POST" } else { "GET" },
++        host,
++        path,
++        headers: &headers,
++        body: payload.as_bytes(),
++        max_body: WS_READ_LIMIT,
++        timeout,
++    };
++    let reply = fetch::fetch(&target, &request)
++        .await
++        .map_err(|_| error(stage, "request failed"))?;
++    if reply.status != 200 {
++        return Err(error(stage, &format!("HTTP {}", reply.status)));
++    }
++    // Only keep cookies issued to the tenant's root, which also covers both
++    // of its WebSocket paths.
++    let root_cookies: Vec<_> = reply
++        .headers
++        .into_iter()
++        .filter(|(name, value)| {
++            name.eq_ignore_ascii_case("set-cookie")
++                && value
++                    .split(';')
++                    .skip(1)
++                    .any(|p| p.trim().eq_ignore_ascii_case("path=/"))
++        })
++        .collect();
++    for pair in cookies::from_set_cookie(&root_cookies) {
++        if let Some((name, _)) = pair.split_once('=') {
++            cookie_pairs.retain(|p| p.split_once('=').is_none_or(|(old, _)| old != name));
++        }
++        cookie_pairs.push(pair);
++    }
++    if stage == "guest context" {
++        return Ok(Value::Null);
++    }
++    serde_json::from_slice(&reply.body).map_err(|_| error(stage, "invalid JSON"))
++}
++
++pub(crate) async fn admit(
++    host: &str,
++    room: &str,
++    nick: &str,
++    timeout: Duration,
++) -> Result<Guest, JoinError> {
++    if !valid_room(host, room) {
++        return Err(error(
++            "room",
++            "expected a tenant on ktalk.ru and a room slug",
++        ));
++    }
++    let mut cookie_pairs = Vec::new();
++    let info = guest_json(
++        host,
++        "room metadata",
++        &format!("/api/rooms/{room}"),
++        None,
++        None,
++        &mut cookie_pairs,
++        timeout,
++    )
++    .await?;
++    let conference = info["conferenceId"].as_str().filter(|id| room_key(id));
++    let Some(conference) =
++        conference.filter(|_| info["allowAnonymous"] == true && info["enableLobby"] != true)
++    else {
++        return Err(error(
++            "room metadata",
++            "room must allow guests without a lobby",
++        ));
++    };
++
++    let login = guest_json(
++        host,
++        "guest session",
++        "/api/authorize/session",
++        None,
++        Some(json!({"name": nick, "anonymousSecret": random_id(), "consentOnCreate": true})),
++        &mut cookie_pairs,
++        timeout,
++    )
++    .await?;
++    let token = login["token"]
++        .as_str()
++        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
++        .ok_or_else(|| error("guest session", "missing session token"))?;
++    guest_json(
++        host,
++        "guest context",
++        "/api/context",
++        Some(token),
++        None,
++        &mut cookie_pairs,
++        timeout,
++    )
++    .await?;
++
++    let cookie = cookies::header(&cookie_pairs);
++    let target = stream::parse_url(&format!("wss://{host}/system/ws"))
++        .map_err(|_| error("system WebSocket", "invalid URL"))?;
++    let origin = format!("https://{host}");
++    let mut headers = vec![
++        ("Origin", origin.as_str()),
++        ("User-Agent", BROWSER_USER_AGENT),
++    ];
++    if !cookie.is_empty() {
++        headers.push(("Cookie", &cookie));
++    }
++    let stream = stream::dial(&target)
++        .await
++        .map_err(|_| error("system WebSocket", "connection failed"))?;
++    let (reader, writer) = ws::handshake(
++        stream,
++        &ws::Request {
++            host,
++            path: &target.path,
++            headers: &headers,
++            read_limit: WS_READ_LIMIT,
++            timeout,
++        },
++    )
++    .await
++    .map_err(|_| error("system WebSocket", "opening failed"))?;
++    let mut socket = GuestSocket { reader, writer };
++    let connected = socket
++        .request("connect", None, json!({"clientType": "Web"}))
++        .await?;
++    let session = connected["sessionId"]
++        .as_str()
++        .filter(|s| !s.is_empty())
++        .ok_or_else(|| error("connect", "missing session ID"))?;
++    socket
++        .request(
++            "message_subscribe",
++            Some(session),
++            json!({"topic": "personal"}),
++        )
++        .await?;
++    socket
++        .request("auth", Some(session), json!({"signInToken": token}))
++        .await?;
++    socket
++        .request(
++            "chat_join",
++            Some(session),
++            json!({"name": room, "popup": false}),
++        )
++        .await?;
++
++    Ok(Guest {
++        conference: conference.to_owned(),
++        token: form::query_escape(token),
++        cookie,
++        socket,
++    })
++}
+diff --git a/olc/olc-jitsi/src/lib.rs b/olc/olc-jitsi/src/lib.rs
+index 86a8fc4ae2d2785a6ec1618ab36a154ff8384687..4f93e73442a871a0ca981a48dbc9a2c85bc47ab9 100644
+--- a/olc/olc-jitsi/src/lib.rs
++++ b/olc/olc-jitsi/src/lib.rs
+@@ -19,6 +19,7 @@ pub mod frame;
+ pub mod ice;
+ pub mod jingle;
+ pub mod join;
++mod ktalk;
+ pub mod link;
+ #[cfg(test)]
+ mod live_replay;
+diff --git a/olc/olc-jitsi/src/session.rs b/olc/olc-jitsi/src/session.rs
+index 8db0551784a395927665f32826bbbd1f28d238e8..5d53105de8d3f1a2a25a7ca95107b9c2fcef9049 100644
+--- a/olc/olc-jitsi/src/session.rs
++++ b/olc/olc-jitsi/src/session.rs
+@@ -491,6 +491,7 @@ fn install_conn(sh: &Arc<Sh>, joined: Joined) -> (Conn, Vec<crate::ice::IceServe
+         conn,
+         incoming,
+         ice,
++        guest,
+         ..
+     } = joined;
+     let tasks = [
+@@ -500,6 +501,9 @@ fn install_conn(sh: &Arc<Sh>, joined: Joined) -> (Conn, Vec<crate::ice::IceServe
+     let mut live = lock(&sh.live);
+     live.conn = Some(conn.clone());
+     live.conn_tasks.extend(tasks);
++    if let Some(task) = guest.and_then(|lease| lease.into_task()) {
++        live.conn_tasks.push(task);
++    }
+     drop(live);
+     if sh.closing.load(Ordering::Acquire) {
+         // A join that finished while the session was closing: nothing will
