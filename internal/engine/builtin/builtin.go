@@ -16,6 +16,7 @@ import (
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
 	authDion "github.com/openlibrecommunity/olcrtc/internal/auth/dion"
 	authJitsi "github.com/openlibrecommunity/olcrtc/internal/auth/jitsi"
+	authKtalk "github.com/openlibrecommunity/olcrtc/internal/auth/ktalk" // ai-generated: Kontur Talk provider
 	authMaxCalls "github.com/openlibrecommunity/olcrtc/internal/auth/maxcalls"
 	authMtsLink "github.com/openlibrecommunity/olcrtc/internal/auth/mtslink"
 	authSaluteJazz "github.com/openlibrecommunity/olcrtc/internal/auth/salutejazz"
@@ -135,6 +136,7 @@ func RegisterDefaults() {
 	register("wbstream", authWBStream.Provider{})
 	register("telemost", authTelemost.Provider{})
 	register("jitsi", authJitsi.Provider{})
+	register("ktalk", authKtalk.Provider{}) // ai-generated: Kontur Talk provider
 	register("salutejazz", authSaluteJazz.New())
 	register("vkcalls", authVKCalls.New())
 	register("mtslink", authMtsLink.New())

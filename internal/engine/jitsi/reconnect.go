@@ -95,7 +95,7 @@ func (s *Session) reconnect(ctx context.Context) error {
 func (s *Session) reinitiateBridge(ctx context.Context, jSess *j.Session) error {
 	needBridge := s.onData != nil || s.onPeerData != nil
 	wantVideo := s.shouldRequestVideo()
-	sctpBridge := (needBridge || wantVideo) && jSess.ColibriWS == ""
+	sctpBridge := (needBridge || wantVideo) && (s.ktalk || jSess.ColibriWS == "") // ai-generated: verified Kontur Talk transport.
 	if s.shouldNegotiatePC(needBridge) || wantVideo {
 		if err := s.negotiatePC(ctx, jSess, sctpBridge); err != nil {
 			logger.Warnf("jitsi: negotiate after reinitiate failed: %v - full reconnect", err)
@@ -193,7 +193,7 @@ func (s *Session) finishReconnect(jSess *j.Session, mode string) {
 	}
 	s.notifyReconnect()
 	s.lastReconnectAt.Store(time.Now().UnixNano())
-	logger.Infof("jitsi: reconnected %s/%s (%s); colibri-ws=%s", s.host, s.room, mode, jSess.ColibriWS)
+	logger.Infof("jitsi: reconnected %s/%s (%s); colibri-ws offered=%t", s.host, s.room, mode, jSess.ColibriWS != "")
 }
 
 // drainSendQueue empties every queue in place. In place matters: a sender

@@ -52,7 +52,7 @@ Ready-made examples:
 | YAML path | Meaning |
 |---|---|
 | `mode` | `srv`, `cnc` or `gen` |
-| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `none` |
+| `auth.provider` | `jitsi`, `ktalk`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `none` |
 | `auth.token` | optional pre-issued provider account token |
 | `room.id` | room ID/URL for the chosen provider |
 | `room.channel` | optional channel ID for peer-routing scenarios |

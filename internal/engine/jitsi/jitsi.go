@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/pion/webrtc/v4"
 	"github.com/zarazaex69/j"
 
@@ -68,6 +69,8 @@ type Session struct {
 	resolver   protect.Lookup
 	pion       engine.PionSession // ai-generated: replaces dtlsProfile (net.ice_local_ip)
 	httpClient *http.Client
+	ktalk      bool                           // ai-generated: use the Kontur Talk admission flow.
+	ktalkWS    atomic.Pointer[websocket.Conn] // ai-generated: keep the current guest session alive.
 	// configJSLimits times config.js discovery; its zero fields take the
 	// constants. Tests shorten them.
 	//
@@ -190,6 +193,7 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		resolver:            cfg.Resolver,
 		pion:                cfg.Pion(), // ai-generated (net.ice_local_ip)
 		httpClient:          protect.NewHTTPClient(cfg.Resolver),
+		ktalk:               cfg.Extra["ktalk"] == "1", // ai-generated: Kontur Talk provider marker.
 		onData:              cfg.OnData,
 		onPeerData:          cfg.OnPeerData,
 		requireTargetedPeer: cfg.RequireTargetedPeer,
@@ -303,6 +307,9 @@ func (s *Session) Close() error {
 
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if conn := s.ktalkWS.Swap(nil); conn != nil { // ai-generated: close the app WebSocket.
+		_ = conn.CloseNow()
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 	s.stopLaunching()

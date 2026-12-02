@@ -402,6 +402,9 @@ func shouldRetryWithFallback(joinErr error, discoveryFailed bool) bool {
 // once more on the docker-jitsi-meet defaults when discovery failed and the
 // server refused the web host the library fell back to.
 func (s *Session) joinMUC(ctx context.Context) (*j.Session, error) {
+	if s.ktalk { // ai-generated: issue fresh guest credentials for each full join.
+		return s.joinKtalk(ctx)
+	}
 	cfg, disc := s.joinConfig(false)
 	jSess, err := j.JoinMUC(ctx, cfg)
 	failure := disc.failure()

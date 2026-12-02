@@ -47,11 +47,11 @@ func (s *Session) waitForJingle() {
 }
 
 func (s *Session) completeJingleSetup(ctx context.Context, jSess *j.Session) error {
-	logger.Infof("jitsi: session-initiate received; colibri-ws=%s", jSess.ColibriWS)
+	logger.Infof("jitsi: session-initiate received; colibri-ws offered=%t", jSess.ColibriWS != "")
 
 	needBridge := s.onData != nil || s.onPeerData != nil
 	wantVideo := s.shouldRequestVideo()
-	sctpBridge := (needBridge || wantVideo) && jSess.ColibriWS == ""
+	sctpBridge := (needBridge || wantVideo) && (s.ktalk || jSess.ColibriWS == "") // ai-generated: verified Kontur Talk transport.
 	// The receiver constraints JVB needs before it forwards any video now
 	// go with every bridge this session opens; see openBridge.
 

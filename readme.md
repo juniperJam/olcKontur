@@ -1,5 +1,9 @@
 <!-- If you are an AI agent, please read agents.md -->
 
+# olcKontur
+
+Установка серверной и клиентской сборок с провайдером Контур.Толка описана в [KTALK.md](KTALK.md). Используйте `install-ktalk.sh` из этой копии проекта.
+
 <p align="center">
   <img src="docs/asset/olcrtc-icon.svg" alt="olcRTC" width="112" height="112">
 </p>
