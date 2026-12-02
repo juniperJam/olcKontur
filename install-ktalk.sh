@@ -2,8 +2,13 @@
 # ai-generated: build and install this checkout with an isolated Kontur Talk configuration.
 set -euo pipefail
 
+service=false
+if [[ ${1:-} == --service ]]; then
+    service=true
+    shift
+fi
 if [[ $# -lt 2 || $# -gt 3 || ! "$1" =~ ^(srv|cnc)$ ]]; then
-    printf 'Usage: bash install-ktalk.sh srv|cnc https://SPACE.ktalk.ru/ROOM [key-file]\n' >&2
+    printf 'Usage: bash install-ktalk.sh [--service] srv|cnc https://SPACE.ktalk.ru/ROOM [key-file]\n' >&2
     exit 2
 fi
 
@@ -16,6 +21,10 @@ if [[ ! "$room" =~ ^https://[a-zA-Z0-9.-]+\.ktalk\.ru/[a-zA-Z0-9_-]+$ ]]; then
 fi
 if [[ "$role" == cnc && -z "$key_input" ]]; then
     printf 'Provide the key file generated on the server.\n' >&2
+    exit 2
+fi
+if [[ "$service" == true ]] && { (( EUID != 0 )) || ! command -v systemctl >/dev/null || [[ ! -d /run/systemd/system ]]; }; then
+    printf 'The --service option requires root and systemd.\n' >&2
     exit 2
 fi
 
@@ -102,5 +111,9 @@ socks:
 EOF
     fi
 fi
-printf 'Run: %q %q\n' "$bin_dir/olcrtc-ktalk" "$config"
+if [[ "$service" == true ]]; then
+    bash "$root/enable-ktalk-service.sh" "$role"
+else
+    printf 'Run: %q %q\n' "$bin_dir/olcrtc-ktalk" "$config"
+fi
 printf 'Shared key file: %s\n' "$key_file"
